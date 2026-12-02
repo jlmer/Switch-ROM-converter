@@ -3,5 +3,5 @@ numpy>=2.2,<3
 Pillow>=11,<13
 zstandard>=0.23,<1
 customtkinter==5.2.2
-tkinterdnd2>=0.4.3,<0.6
+tkinterdnd2==0.7.0
 pyinstaller>=6.16,<7

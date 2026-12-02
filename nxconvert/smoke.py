@@ -45,6 +45,7 @@ def _make_nsz(source: Path, destination: Path) -> None:
 
 
 def run(fixtures: Path) -> None:
+    fixtures = fixtures.resolve()
     key_dir = fixtures / "synthetic-keys"
     key_dir.mkdir(exist_ok=True)
     prod = key_dir / "prod.keys"
@@ -66,6 +67,8 @@ def run(fixtures: Path) -> None:
 
     root, dnd = _new_root()
     try:
+        if not dnd:
+            raise RuntimeError(f"Native drag-and-drop could not load with Tcl {root.tk.call('info', 'patchlevel')}.")
         app = TestApp(root, dnd)
         def wait_for_worker():
             deadline = monotonic() + 60
