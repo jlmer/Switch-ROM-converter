@@ -8,6 +8,10 @@ Convert your Nintendo Switch game dumps to `.dnsp`, `.dxci`, or compressed `.nx`
 
 **Legal notice.** NX ROM Converter does not provide keys or dumps. You must supply your own keys and dumps of your games or firmware.
 
+<p align="center">
+  <img src="docs/converter.png" alt="NX ROM Converter app showing the drop area and format options" width="460">
+</p>
+
 ## Quick start
 
 1. Place `prod.keys` and `title.keys` in the application folder, next to the executable or beside the `.app` on macOS.

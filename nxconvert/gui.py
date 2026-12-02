@@ -1,8 +1,10 @@
 """Switch ROM Converter: a responsive desktop front-end for the CLI engines."""
 from __future__ import annotations
 
+from base64 import b64encode
 from collections import deque
 from dataclasses import replace
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -12,7 +14,7 @@ from threading import Event, Thread
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from PIL import Image, ImageTk
+from PIL import Image
 
 try:
     import customtkinter as ctk
@@ -176,19 +178,15 @@ class SwitchRomConverterApp:
         self.body.pack(fill="both", expand=True)
         with Image.open(LOGO_PATH) as file:
             logo = file.convert("RGBA")
-        self.window_icons = [ImageTk.PhotoImage(logo, master=self.root)]
-        for size in (128, 48, 32, 16):
-            scaled = logo.resize((size, size), Image.Resampling.LANCZOS)
-            self.window_icons.append(ImageTk.PhotoImage(scaled, master=self.root))
+        self.window_icons = {}
+        for size in (512, 128, 48, 32, 16):
+            image = logo.resize((size, size), Image.Resampling.LANCZOS)
+            with BytesIO() as png:
+                image.save(png, format="PNG")
+                self.window_icons[size] = tk.PhotoImage(master=self.root, data=b64encode(png.getvalue()), format="png")
         # Mark the icon as custom so CTk's delayed Windows icon cannot replace it.
         self.root.iconbitmap()
-        self.root.iconphoto(True, *self.window_icons)
-
-        if self.modern:
-            self.header_image = ctk.CTkImage(light_image=logo, size=(48, 48))
-        else:
-            scaled = logo.resize((48, 48), Image.Resampling.LANCZOS)
-            self.header_image = ImageTk.PhotoImage(scaled, master=self.root)
+        self.root.iconphoto(True, *self.window_icons.values())
 
     def _brand_header(self, parent, *, show_keys):
         header = self._frame(parent)
@@ -197,7 +195,7 @@ class SwitchRomConverterApp:
             self.keys_button = self._button(header, "Keys", self._open_key_settings, width=70, height=28)
             self.keys_button.pack(side="right", anchor="n")
 
-        self.brand_logo = self._label(header, image=self.header_image)
+        self.brand_logo = tk.Label(header, image=self.window_icons[48], bg=CARD, bd=0, highlightthickness=0)
         self.brand_logo.pack(side="left", padx=(0, 12))
         copy = self._frame(header)
         copy.pack(side="left")
