@@ -95,6 +95,8 @@ def run(fixtures: Path) -> None:
         root.update()
         if app.current_step != "keys" or app._keys_ready():
             raise RuntimeError("The app must ask for keys at startup when they are missing.")
+        if app.actions is not None:
+            raise RuntimeError("The startup key cards must not be clipped by an empty action area.")
         app._on_drop(SimpleNamespace(data="{" + str(sources[0]) + "}"))
         if app.current_step != "keys" or app.jobs:
             raise RuntimeError("Encrypted inputs must wait for keys on the setup screen.")

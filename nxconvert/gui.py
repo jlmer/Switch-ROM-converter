@@ -215,7 +215,7 @@ class SwitchRomConverterApp:
         page = self._frame(self.body)
         page.pack(fill="both", expand=True, padx=20, pady=18)
         self.actions = None
-        if step != "drop":
+        if step in {"progress", "results"} or (step == "keys" and self.opened_converter):
             self.actions = self._frame(page)
             self.actions.pack(side="bottom", fill="x", pady=(8, 0))
         if step in {"drop", "keys"}:
