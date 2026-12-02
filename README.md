@@ -4,7 +4,7 @@
 
 <h1 align="center">NX ROM Converter</h1>
 
-Convert your Nintendo Switch game dumps to `.dnsp`, `.dxci`, or compressed `.nx` archives on Windows, macOS (Apple Silicon), and Linux. The app also converts firmware dumps.
+Convert your Switch game dumps to `.dnsp`, `.dxci`, or compressed `.nx` archives on Windows, macOS (Apple Silicon), and Linux. The app also converts firmware dumps.
 
 **Legal notice.** NX ROM Converter does not provide keys or dumps. You must supply your own keys and dumps of your games or firmware.
 
