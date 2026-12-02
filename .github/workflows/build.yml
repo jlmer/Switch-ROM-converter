@@ -1,0 +1,50 @@
+name: Build Switch ROM Converter
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2022, platform: windows-x64}
+          - {runner: macos-15, platform: macos-arm64}
+          - {runner: ubuntu-22.04, platform: linux-x64}
+          - {runner: ubuntu-22.04-arm, platform: linux-arm64}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Set up stable Rust
+        run: rustup default stable
+      - name: Install Linux GUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth tk
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Build and test on Linux
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python tools/build.py --test
+      - name: Build and test on macOS and Windows
+        if: runner.os != 'Linux'
+        run: python tools/build.py --test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: switch-rom-converter-${{ matrix.platform }}
+          path: dist/switch-rom-converter-${{ matrix.platform }}.*
+          if-no-files-found: error

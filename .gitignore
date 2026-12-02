@@ -1,0 +1,14 @@
+.DS_Store
+._*
+*.keys
+.switch-rom-converter.json
+.env*
+.venv/
+__pycache__/
+*.py[cod]
+*.partial
+*.spec
+/build/
+/dist/
+/vendor/nxformat/target/
+/nxconvert/bin/
