@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import unicodedata
 from threading import Event
 from typing import Callable, Optional
 import uuid
@@ -91,7 +92,7 @@ class FirmwareConverter:
 
         output_names: set[str] = set()
         for source in sources:
-            output_name = f"{source.stem}.dnca".casefold()
+            output_name = unicodedata.normalize("NFC", f"{source.stem}.dnca").casefold()
             if output_name in output_names:
                 raise FormatError(f"NCA names that produce the same output: {source.name}")
             output_names.add(output_name)

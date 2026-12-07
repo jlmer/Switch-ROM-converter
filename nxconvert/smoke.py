@@ -1,5 +1,7 @@
 """End-to-end check of the packaged UI with generated games and keys."""
+from collections.abc import Iterable
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import shutil
 import struct
 import subprocess
@@ -9,11 +11,13 @@ from types import SimpleNamespace
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 import zstandard
 
+from .converter import Converter
 from .crypto import nintendo_tweak
 from .formats import NCA_HEADER_SIZE, parse_nca_header, parse_pfs0
 from .ncz_dnsz import NCZ_PREFIX_SIZE, NCZ_SECTION
 from .gui import NX_FORMAT, RAW_FORMAT, SwitchRomConverterApp, _new_root
 from .gui_workflow import UiEvent, collect_jobs
+from .keys import KeyStore
 from .nx_output import native_writer
 
 
@@ -46,16 +50,76 @@ def _make_nsz(source: Path, destination: Path) -> None:
     destination.write_bytes(struct.pack("<4sIII", b"PFS0", len(entries), len(strings), 0) + table + strings + payload)
 
 
-def _encrypt_nsp_headers(source: Path, destination: Path, header_key: bytes) -> None:
-    data = bytearray(source.read_bytes())
-    for entry in parse_pfs0(data).entries:
-        start = entry.absolute_offset
+def _encrypt_container_headers(data: bytearray, offsets: Iterable[int], destination: Path, header_key: bytes) -> None:
+    for start in offsets:
         data[start + 0x200:start + 0x204] = b"NCA3"
         for sector in range(NCA_HEADER_SIZE // 0x200):
             offset = start + sector * 0x200
             cipher = Cipher(algorithms.AES(header_key), modes.XTS(nintendo_tweak(sector))).encryptor()
             data[offset:offset + 0x200] = cipher.update(bytes(data[offset:offset + 0x200])) + cipher.finalize()
     destination.write_bytes(data)
+
+
+def _encrypt_nsp_headers(source: Path, destination: Path, header_key: bytes) -> None:
+    data = bytearray(source.read_bytes())
+    offsets = (entry.absolute_offset for entry in parse_pfs0(data).entries)
+    _encrypt_container_headers(data, offsets, destination, header_key)
+
+
+def _nx_command(*args: str | Path, check: bool = True) -> subprocess.CompletedProcess:
+    return subprocess.run([str(native_writer()), *map(str, args)], capture_output=True, text=True, check=check,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def _verify_group_content(output: Path, roles: set[str]) -> None:
+    contents = _nx_command("contents", output).stdout
+    snapshots = [line for line in contents.splitlines() if line.startswith("@SNAPSHOT\t")]
+    if len(snapshots) != len(roles) or {line.split("\t")[2] for line in snapshots} != roles:
+        raise RuntimeError(f"Unexpected snapshots in {output.name}: {snapshots}")
+
+
+def _verify_nx_add(directory: Path, base: Path, update: Path, dlc: Path, unrelated_update: Path) -> None:
+    archive = directory / "Add content.nx"
+    _nx_command("pack", base, archive)
+    _verify_group_content(archive, {"base"})
+
+    _nx_command("add", archive, update, dlc)
+    _verify_group_content(archive, {"base", "update", "dlc"})
+    _nx_command("verify", archive)
+
+    saved = archive.read_bytes()
+    duplicate = _nx_command("add", archive, update, dlc)
+    if duplicate.stdout.count("@SKIPPED\t") != 2 or archive.read_bytes() != saved:
+        raise RuntimeError("Adding the same update and DLC again must leave the archive unchanged.")
+
+    rejected = _nx_command("add", archive, unrelated_update, check=False)
+    if (rejected.returncode == 0 or "native base version is missing or ambiguous" not in rejected.stderr
+            or archive.read_bytes() != saved):
+        raise RuntimeError(f"Expected a missing matching base and an unchanged archive: {rejected.stderr}")
+    _nx_command("verify", archive)
+
+
+def _verify_legacy_conversion(directory: Path, fixture: Path, header_key: bytes, prod: Path) -> None:
+    # Legacy outputs cannot encode the original hash bytes of unused NCA sections (issue #3).
+    original = fixture.read_bytes()
+    converter = Converter(KeyStore.load(prod))
+    collect = converter._collect_xci if fixture.suffix == ".xci" else converter._collect_nsp
+    _, ncas = collect(original)
+    offsets = [nca.offset for nca in ncas]
+    offset = offsets[0]
+    header, _ = parse_nca_header(original[offset:offset + NCA_HEADER_SIZE])
+    unused = next(i for i, section in enumerate(header.fs_entries) if section.start_sector == section.end_sector)
+
+    first = directory / f"First original{fixture.suffix}"
+    second = directory / f"Second original{fixture.suffix}"
+    _encrypt_container_headers(bytearray(original), offsets, first, header_key)
+    variant = bytearray(original)
+    variant[offset + 0x280 + 32 * unused] ^= 1
+    _encrypt_container_headers(variant, offsets, second, header_key)
+    first_output = converter.convert(first, directory)
+    second_output = converter.convert(second, directory)
+    if first.read_bytes() == second.read_bytes() or first_output.read_bytes() != second_output.read_bytes():
+        raise RuntimeError(f"Expected distinct originals to have identical legacy {first_output.suffix} output.")
 
 
 def run(fixtures: Path) -> None:
@@ -101,8 +165,7 @@ def run(fixtures: Path) -> None:
                 if path.name not in text:
                     raise RuntimeError("An output is missing from the results list.")
                 if path.suffix == ".nx":
-                    subprocess.run([str(native_writer()), "verify", str(path)], capture_output=True, check=True,
-                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    _nx_command("verify", path)
             app.back_button.invoke()
             if app.current_step != "drop" or app.actions is not None:
                 raise RuntimeError("The back button did not return to the drop view without a footer.")
@@ -229,14 +292,7 @@ def run(fixtures: Path) -> None:
         app._start()
         wait_for_worker()
         verify_results([grouped_output])
-        def verify_group_content(output, roles):
-            content = subprocess.run([str(native_writer()), "contents", str(output)], capture_output=True,
-                                     text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            snapshots = [line for line in content.stdout.splitlines() if line.startswith("@SNAPSHOT\t")]
-            if {line.split("\t")[2] for line in snapshots} != roles:
-                raise RuntimeError(f"Unexpected snapshots in {output.name}: {snapshots}")
-
-        verify_group_content(grouped_output, {"base", "update", "dlc"})
+        _verify_group_content(grouped_output, {"base", "update", "dlc"})
 
         app._on_drop(keys_event)
         root.update()
@@ -268,11 +324,87 @@ def run(fixtures: Path) -> None:
             app.start_button.invoke()
             wait_for_worker()
             verify_results([output])
-            verify_group_content(output, {"base", "update", "dlc"})
+            _verify_group_content(output, {"base", "update", "dlc"})
             if update_output != output and update_output.read_bytes() != b"existing output":
                 raise RuntimeError("The grouped update must leave its existing separate NX archive untouched.")
             if dlc_output.exists():
                 raise RuntimeError("The grouped DLC must not produce a separate NX archive.")
+
+        # Exercise the folder drop and keep an orphan update queued (issue #1).
+        with TemporaryDirectory(dir=fixtures) as temporary:
+            work = Path(temporary).resolve()
+            library = work / "Library"
+            for folder in ("games", "patches", "extras"):
+                (library / folder).mkdir(parents=True)
+            blue = library / "games" / "Blue.nsp"
+            red = library / "games" / "Red.nsp"
+            orphan = library / "patches" / "Orphan.nsp"
+            unrelated_update = fixtures / "Synthetic Other Update.nsp"
+            for fixture, path in (
+                (sources[0], blue),
+                (fixtures / "Synthetic Other Game.nsp", red),
+                (update, library / "patches" / "Second patch.nsp"),
+                (unrelated_update, library / "patches" / "First patch.nsp"),
+                (fixtures / "Synthetic Orphan Update.nsp", orphan),
+            ):
+                _encrypt_nsp_headers(fixture, path, header_key)
+            shutil.copyfile(dlc, library / "extras" / "Bonus.dnsp")
+            app._on_drop(SimpleNamespace(data="{" + str(library) + "}"))
+            wait_for_worker()
+            app.start_button.invoke()
+            wait_for_worker()
+            if app.busy or app.current_step != "results" or [job.source for job in app.jobs] != [orphan]:
+                raise RuntimeError(f"Only the orphan update should remain queued: {list(app.logs)}")
+
+            output_root = work / "Library.decrypted"
+            expected = {
+                output_root / "games" / "Blue.nx": {"base", "update", "dlc"},
+                output_root / "games" / "Red.nx": {"base", "update"},
+            }
+            if set(output_root.rglob("*.nx")) != set(expected):
+                raise RuntimeError("The folder must produce exactly one NX per matching base game.")
+            for archive, roles in expected.items():
+                _verify_group_content(archive, roles)
+                _nx_command("verify", archive)
+
+            # Drop an existing NX and encrypted update through the GUI while Raw is selected.
+            app.back_button.invoke()
+            app._clear_jobs()
+            app.format_buttons[RAW_FORMAT].invoke()
+            archive = work / "Existing game.nx"
+            _nx_command("pack", decrypted[0], archive)
+            original = archive.read_bytes()
+            encrypted_update = work / "Extra update.nsp"
+            _encrypt_nsp_headers(update, encrypted_update, header_key)
+            inputs = (encrypted_update, archive, dlc)
+            app._on_drop(SimpleNamespace(data=" ".join("{" + str(path) + "}" for path in inputs)))
+            wait_for_worker()
+            if any(button.cget("state") != "disabled" for button in app.format_buttons.values()):
+                raise RuntimeError("An existing NX must switch the queue to the fixed NX format.")
+            app.start_button.invoke()
+            wait_for_worker()
+            updated = work / "Existing game-updated.nx"
+            verify_results([updated])
+            _verify_group_content(updated, {"base", "update", "dlc"})
+            if archive.read_bytes() != original or encrypted_update.with_suffix(".nx").exists():
+                raise RuntimeError("An NX update must preserve the original and publish only the updated archive.")
+
+            # A folder with already decrypted add-ons can update an NX without keys.
+            app.key_paths = dict.fromkeys(app.key_paths, "")
+            app._show_keys()
+            inputs = (archive, update, dlc)
+            updated.unlink()
+            app._on_drop(SimpleNamespace(data=" ".join("{" + str(path) + "}" for path in inputs)))
+            wait_for_worker()
+            app.start_button.invoke()
+            wait_for_worker()
+            verify_results([updated])
+            _verify_group_content(updated, {"base", "update", "dlc"})
+
+            # The native writer can extend an NX with separately decrypted inputs.
+            _verify_nx_add(work, decrypted[0], update, dlc, unrelated_update)
+            for source in sources[:2]:
+                _verify_legacy_conversion(work, source, header_key, prod)
 
         (fixtures / "passed").touch()
     finally:

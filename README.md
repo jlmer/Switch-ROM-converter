@@ -26,6 +26,8 @@ Convert your Switch game dumps to `.dnsp`, `.dxci`, or compressed `.nx` archives
 
 To combine a base game, its updates, and DLC in one `.nx` archive, queue them together and choose **Compressed (NX)**. The app matches updates and DLC to the base game by application ID.
 
+To update an existing archive, queue the `.nx` with its updates or DLC and click **Convert files**. The app creates a verified `-updated.nx` copy in the output location and keeps the original archive.
+
 **Firmware.** The `.nx` format is for games only. A firmware folder or ZIP is converted into a folder of `.dnca` files.
 
 ## Support

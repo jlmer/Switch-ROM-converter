@@ -3,7 +3,11 @@ use std::fs;
 use std::path::PathBuf;
 
 fn main() -> std::io::Result<()> {
-    let output = PathBuf::from(std::env::args_os().nth(1).expect("fixture output directory"));
+    let output = PathBuf::from(
+        std::env::args_os()
+            .nth(1)
+            .expect("fixture output directory"),
+    );
     fs::create_dir_all(&output)?;
     const APP: u64 = 0x0100_0000_0001_0000;
     let mut title = TitleSpec::application(APP, 0, 1);
@@ -23,5 +27,22 @@ fn main() -> std::io::Result<()> {
         output.join("Synthetic DLC.dnsp"),
         dnsp(&title_entries(&dlc)),
     )?;
+    const OTHER_APP: u64 = 0x0100_0000_0002_0000;
+    for (name, title) in [
+        (
+            "Synthetic Other Game.nsp",
+            TitleSpec::application(OTHER_APP, 0, 9),
+        ),
+        (
+            "Synthetic Other Update.nsp",
+            TitleSpec::patch(OTHER_APP, 2, 12),
+        ),
+        (
+            "Synthetic Orphan Update.nsp",
+            TitleSpec::patch(0x0100_0000_0003_0000, 6, 16),
+        ),
+    ] {
+        fs::write(output.join(name), dnsp(&title_entries(&title)))?;
+    }
     Ok(())
 }

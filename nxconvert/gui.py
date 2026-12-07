@@ -267,7 +267,7 @@ class SwitchRomConverterApp:
         if self.opened_converter:
             self._button(self.actions, "Back to converter", self._show_drop, True, height=42).pack(fill="x")
         elif self.dnd_available:
-            self._label(page, "You can also drop decrypted DNSP or DXCI games here.",
+            self._label(page, "You can also drop DNSP, DXCI or NX files here.",
                         12, color=MUTED, wraplength=410).pack(pady=(8, 0))
         self._notice(page)
         self._register_drop()
@@ -358,7 +358,7 @@ class SwitchRomConverterApp:
         if compact:
             canvas.scale("document", x, y, 0.68, 0.68)
         heading = "Drop files or folders here" if self.dnd_available else "Click to choose files"
-        description = "NSP · XCI · DNSP · DXCI  /  Firmware ZIP or NCA folder"
+        description = "NSP · XCI · DNSP · DXCI · NX  /  Firmware ZIP or NCA folder"
         if self.jobs:
             count = len(self.jobs)
             heading = f"{count} item{'s' if count != 1 else ''} ready to convert"
@@ -374,6 +374,7 @@ class SwitchRomConverterApp:
         if self.current_step != "drop":
             return
         compressed = self.output_format.get() == NX_FORMAT
+        has_archive = any(job.archived for job in self.jobs)
         has_decrypted = any(job.decrypted for job in self.jobs)
         decrypted_only = has_decrypted and all(job.decrypted for job in self.jobs)
         allowed = not compressed and not has_decrypted and all(
@@ -383,8 +384,8 @@ class SwitchRomConverterApp:
             self.in_place.set(False)
         self.replace_allowed = allowed
         self.replace_button.configure(state="normal" if allowed and not self.busy else "disabled")
-        effective_nx = compressed or decrypted_only
-        can_select_format = not self.busy and not decrypted_only
+        effective_nx = compressed or decrypted_only or has_archive
+        can_select_format = not self.busy and not (decrypted_only or has_archive)
         for value, button in self.format_buttons.items():
             selected = value == (NX_FORMAT if effective_nx else RAW_FORMAT)
             fill, ink = (BLUE, "white") if selected else (CARD, TEXT)
@@ -398,7 +399,9 @@ class SwitchRomConverterApp:
                 button.configure(bg=fill, fg=ink, disabledforeground=ink if selected else MUTED)
         if compressed or has_decrypted:
             hint = "For one NX archive, drop the base game, updates and DLC together."
-            if has_decrypted and not effective_nx:
+            if has_archive:
+                hint = "Drop an NX archive with its updates or DLC to create an updated copy."
+            elif has_decrypted and not effective_nx:
                 hint = "DNSP and DXCI use NX with other decrypted files. " + hint
             self.format_hint.configure(text=hint)
             self.format_hint.pack(fill="x", padx=10, pady=(0, 7))
@@ -423,7 +426,7 @@ class SwitchRomConverterApp:
         if self.busy:
             return
         selected = filedialog.askopenfilenames(parent=self.root, title="Select games or a firmware ZIP",
-                                               filetypes=[("Games and firmware", "*.nsp *.xci *.dnsp *.dxci *.zip"), ("All files", "*.*")])
+                                               filetypes=[("Games and firmware", "*.nsp *.xci *.dnsp *.dxci *.nx *.zip"), ("All files", "*.*")])
         if selected:
             self._add_inputs([Path(path) for path in selected])
 
