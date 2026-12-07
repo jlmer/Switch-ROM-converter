@@ -45,7 +45,9 @@ def _key_roots():
     # Frozen macOS bundle: <dir>/X.app/Contents/MacOS/X -> look beside the .app (and one level up).
     bundle_dirs = tuple(p.parent for p in exe.parents if p.suffix == ".app")
     bundle_dirs += tuple(p.parent for p in bundle_dirs)
-    return (Path.cwd(), *bundle_dirs, module, module.parent.parent, exe.parent,
+    appimage = os.environ.get("APPIMAGE") if sys.platform == "linux" else None
+    appimage_dirs = (Path(appimage).resolve().parent,) if appimage else ()
+    return (Path.cwd(), *appimage_dirs, *bundle_dirs, module, module.parent.parent, exe.parent,
             Path.home() / ".switch",
             Path.home() / ".local" / "share" / "eden", appdata / "eden",
             appdata / "yuzu", appdata / "Ryujinx" / "system", local / "eden")

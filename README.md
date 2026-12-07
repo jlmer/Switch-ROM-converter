@@ -12,9 +12,15 @@ Convert your Switch game dumps to `.dnsp`, `.dxci`, or compressed `.nx` archives
   <img src="docs/converter.png" alt="NX ROM Converter app showing the drop area and format options" width="460">
 </p>
 
+## Desktop builds
+
+- **Linux (x64 and ARM64).** Make the `.AppImage` executable, then open it. If FUSE is unavailable, run it with `--appimage-extract-and-run`.
+- **macOS (Apple Silicon).** Open the `.dmg` and drag the app into Applications.
+- **Windows (x64).** Extract the ZIP and open the executable.
+
 ## Quick start
 
-1. Place `prod.keys` and `title.keys` in the application folder, next to the executable or beside the `.app` on macOS.
+1. Place `prod.keys` and `title.keys` in the application folder, next to the executable, `.AppImage`, or installed `.app`.
 2. Open the app and drag your files or folders into the window.
 3. Choose **Raw** for `.dnsp` or `.dxci`, or **Compressed (NX)** for `.nx`. Click **Convert files**.
 
