@@ -10,6 +10,7 @@ from pathlib import Path
 import queue
 import sys
 from threading import Event, Thread
+from time import monotonic
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -27,7 +28,7 @@ except ImportError:
 
 from .errors import NxConvertError
 from .keys import KeyStore, parse_key_file
-from .gui_workflow import DECRYPTED_SUFFIXES, Job, RunOptions, RunResult, UiEvent, collect_jobs, resolve_jobs, run_jobs
+from .gui_workflow import DECRYPTED_SUFFIXES, Job, RunOptions, RunResult, UiEvent, UiEventBuffer, collect_jobs, resolve_jobs, run_jobs
 
 LOGO_PATH = Path(__file__).with_name("assets") / "logo.png"
 RAW_FORMAT = "Raw"
@@ -96,7 +97,7 @@ class SwitchRomConverterApp:
     def __init__(self, root, dnd_available):
         self.root, self.dnd_available = root, dnd_available
         self.modern = ctk is not None
-        self.events = queue.Queue()
+        self.events = UiEventBuffer()
         self.cancel = Event()
         self.worker = None
         self.busy = self.closing = False
@@ -105,6 +106,7 @@ class SwitchRomConverterApp:
         self.editing_keys = False
         self.jobs: list[Job] = []
         self.logs = deque(maxlen=250)
+        self.logs_dirty = False
         self.key_paths = {"prod.keys": "", "title.keys": ""}
         self.key_status = {}
         self.settings_path = _settings_file()
@@ -608,6 +610,7 @@ class SwitchRomConverterApp:
         self.busy = True
         self.cancel.clear()
         self.logs.clear()
+        self.logs_dirty = False
         self.notice.set("")
         self.overall.set(0)
         self.current.set(0)
@@ -690,6 +693,7 @@ class SwitchRomConverterApp:
         self._refresh_logs()
 
     def _refresh_logs(self):
+        self.logs_dirty = False
         if self.detail_box is not None and self.detail_box.winfo_exists() and self.detail_visible:
             self.log_text.configure(state="normal")
             self.log_text.delete("1.0", "end")
@@ -760,7 +764,7 @@ class SwitchRomConverterApp:
                 self.phase.set("Decrypting and validating")
             elif message.startswith("Rebuilding container"):
                 self.phase.set("Rebuilding game")
-            self._refresh_logs()
+            self.logs_dirty = True
         elif event.kind in {"job_done", "job_error", "job_cancelled"}:
             status = {"job_done": "✓ Complete", "job_error": "Failed", "job_cancelled": "Cancelled"}[event.kind]
             self._job_status(data["index"], status)
@@ -771,7 +775,7 @@ class SwitchRomConverterApp:
                 self.current.set(100)
             if event.kind == "job_error":
                 self.logs.append(f"Error: {data['message']}")
-                self._refresh_logs()
+                self.logs_dirty = True
         elif event.kind in {"finished", "fatal"}:
             self.busy = False
             self.worker = None
@@ -849,13 +853,18 @@ class SwitchRomConverterApp:
         if self.closing and not self.busy:
             self.root.destroy()
             return
-        for _ in range(100):
-            try:
-                event = self.events.get_nowait()
-            except queue.Empty:
+        # Leave time for input and painting even when a worker emits a burst.
+        deadline = monotonic() + 0.008
+        delay = 10
+        while monotonic() < deadline:
+            event = self.events.pop()
+            if event is None:
+                delay = 50
                 break
             self._handle(event)
-        self.root.after(50, self._poll)
+        if self.logs_dirty:
+            self._refresh_logs()
+        self.root.after(delay, self._poll)
 
     def _cancel(self):
         if self.busy:

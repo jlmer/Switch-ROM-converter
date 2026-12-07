@@ -3,12 +3,15 @@ import struct
 from tempfile import TemporaryDirectory
 from threading import Event
 import unittest
+from unittest.mock import patch
 
 import zstandard
 
+from nxconvert.converter import ConversionOptions, Converter
 from nxconvert.errors import ConversionCancelled, NxConvertError
 from nxconvert.formats import parse_pfs0
 from nxconvert.gui_workflow import Job, RunOptions, resolve_jobs
+from nxconvert.keys import KeyStore
 from nxconvert.ncz_dnsz import NCZ_PREFIX_SIZE, NCZ_SECTION, expand_dnsz
 
 
@@ -29,6 +32,23 @@ class OutputTest(unittest.TestCase):
                 resolve_jobs([Job(root / "game.dnsp", "game", root), Job(root / "game.dxci", "game", root)], compressed)
             with self.assertRaisesRegex(NxConvertError, "same output"):
                 resolve_jobs([Job(root / "game.dnsp", "game", root), Job(root / "GAME.dxci", "game", root)], compressed)
+
+    def test_cancel_during_disk_sync_preserves_existing_output(self):
+        cancel = Event()
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "game.nsp"
+            source.write_bytes(struct.pack("<4sIII", b"PFS0", 0, 0, 0))
+            output = source.with_suffix(".dnsp")
+            output.write_bytes(b"existing output")
+            converter = Converter(KeyStore(), cancel=cancel, options=ConversionOptions(overwrite=True))
+
+            with patch("nxconvert.converter.flush_mapped_file", side_effect=lambda _: cancel.set()):
+                with self.assertRaises(ConversionCancelled):
+                    converter.convert(source, root)
+
+            self.assertEqual(output.read_bytes(), b"existing output")
+            self.assertEqual(set(root.iterdir()), {source, output})
 
     def test_expand_dnsz_preserves_payload_and_rebuilds_entry_offsets(self):
         prefix = bytes(NCZ_PREFIX_SIZE)

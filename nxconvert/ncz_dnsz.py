@@ -31,6 +31,7 @@ except ImportError:
 from .converter import ConversionOptions, Converter, _NcaRef
 from .crypto import aes_ctr_ncz_crypt
 from .errors import ConversionCancelled, ConversionError, FormatError
+from .mapped_file import flush_mapped_file
 from .formats import (
     NCA_HEADER_SIZE,
     MetaDataHashDataInfo,
@@ -388,7 +389,7 @@ def convert_nsz_to_dnsz(
                                     source_view, target_map,
                                     entry.absolute_offset, entry.size, converter,
                                 )
-                        target_map.flush()
+                        flush_mapped_file(target_map)
                     if processed_ncz == 0:
                         raise FormatError("NSZ contains no .ncz entries")
                 finally:

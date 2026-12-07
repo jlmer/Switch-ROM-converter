@@ -1,13 +1,14 @@
 """UI-only input planning and conversion events; the CLI engines stay unchanged."""
 from __future__ import annotations
 
+from collections import deque
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 import re
 import tempfile
 import unicodedata
-from threading import Event
+from threading import Event, Lock
 from typing import Callable, Optional
 from zipfile import BadZipFile, ZipFile, ZipInfo
 
@@ -58,6 +59,25 @@ class Job:
 class UiEvent:
     kind: str
     data: dict = field(default_factory=dict)
+
+
+class UiEventBuffer:
+    """Keep control events in order and replace consecutive progress samples."""
+
+    def __init__(self) -> None:
+        self._events: deque[UiEvent] = deque()
+        self._lock = Lock()
+
+    def put(self, event: UiEvent) -> None:
+        with self._lock:
+            if event.kind in {"progress", "extract"} and self._events and self._events[-1].kind == event.kind:
+                self._events[-1] = event
+            else:
+                self._events.append(event)
+
+    def pop(self) -> UiEvent | None:
+        with self._lock:
+            return self._events.popleft() if self._events else None
 
 
 @dataclass(frozen=True)

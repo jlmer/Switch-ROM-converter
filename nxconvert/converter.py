@@ -28,6 +28,7 @@ from .formats import (
     validate_nca_extents,
 )
 from .macos_metadata import is_macos_metadata_name
+from .mapped_file import flush_mapped_file
 from .storage import parse_bucket_entry_sets, parse_bucket_tree_header, parse_sparse_entries
 from .keys import KeyStore
 
@@ -946,7 +947,7 @@ class Converter:
                             header_mut[fs_start : fs_start + NCA_FS_HEADER_SIZE]
                         ).digest()
                 dense[:NCA_HEADER_SIZE] = header_mut
-                dense.flush()
+                flush_mapped_file(dense)
 
                 self._decrypt_nca_from_plain_header(
                     dense,
@@ -993,7 +994,7 @@ class Converter:
                     normalized, _ = parse_nca_header(bytes(final_header))
                     self._finalize_dnca_header(final_header, normalized)
                     dense[:NCA_HEADER_SIZE] = final_header
-                    dense.flush()
+                    flush_mapped_file(dense)
                 final_sparse_header, final_sparse_sections = parse_nca_header(
                     bytes(dense[:NCA_HEADER_SIZE])
                 )
@@ -1034,7 +1035,7 @@ class Converter:
                 self._decrypt_nca_from_plain_header(
                     target, _NcaRef(ref.name, 0, ref.size), plain_header
                 )
-                target.flush()
+                flush_mapped_file(target)
             finally:
                 target.close()
         return ref.size
@@ -1357,7 +1358,7 @@ class Converter:
                 mapped = mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_WRITE)
                 try:
                     self._convert_mapped(mapped, kind)
-                    mapped.flush()
+                    flush_mapped_file(mapped)
                 finally:
                     mapped.close()
             if converted_path != input_path:
@@ -1385,9 +1386,10 @@ class Converter:
                 mapped = mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_WRITE)
                 try:
                     self._convert_mapped(mapped, kind)
-                    mapped.flush()
+                    flush_mapped_file(mapped)
                 finally:
                     mapped.close()
+            self._check_cancelled()
             # os.replace is atomic on the same filesystem, and the original
             # output remains untouched if parsing/decryption fails.
             os.replace(temp_path, output_path)
