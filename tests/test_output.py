@@ -26,9 +26,9 @@ class OutputTest(unittest.TestCase):
             self.assertEqual(jobs[0].output, root / "game.nx")
             self.assertEqual(jobs[1].output, firmware.output)
             with self.assertRaisesRegex(NxConvertError, "same output"):
-                resolve_jobs([game, card], compressed)
+                resolve_jobs([Job(root / "game.dnsp", "game", root), Job(root / "game.dxci", "game", root)], compressed)
             with self.assertRaisesRegex(NxConvertError, "same output"):
-                resolve_jobs([game, Job(root / "GAME.xci", "game", root)], compressed)
+                resolve_jobs([Job(root / "game.dnsp", "game", root), Job(root / "GAME.dxci", "game", root)], compressed)
 
     def test_expand_dnsz_preserves_payload_and_rebuilds_entry_offsets(self):
         prefix = bytes(NCZ_PREFIX_SIZE)

@@ -1,6 +1,7 @@
 """UI-only input planning and conversion events; the CLI engines stay unchanged."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 import re
@@ -16,7 +17,7 @@ from .errors import ConversionCancelled, NxConvertError
 from .firmware import FirmwareConversionOptions, FirmwareConverter
 from .keys import KeyStore
 from .macos_metadata import is_macos_metadata_name
-from .nx_output import convert_game, pack_decrypted_game, scan_native_content
+from .nx_output import convert_game, pack_decrypted_game, prepare_nx_source, scan_native_content
 
 DECRYPTED_SUFFIXES = {".dnsp", ".dxci"}
 NCA_SUFFIXES = {".nca", ".dnca"}
@@ -166,12 +167,13 @@ def collect_jobs(paths: list[Path], cancel: Event) -> list[Job]:
     return jobs
 
 
-
-def _group_decrypted_games(jobs: list[Job]) -> list[Job]:
+def _group_nx_games(jobs: list[Job]) -> list[Job]:
     # Only associate single-application packages with exactly one queued base.
     bases = {}
     extras = []
     for job in jobs:
+        if not (job.decrypted or job.compressed):
+            continue
         ids = {app_id for _, app_id in job.native_content}
         if len(ids) != 1:
             continue
@@ -198,11 +200,32 @@ def _group_decrypted_games(jobs: list[Job]) -> list[Job]:
     ]
 
 
-def resolve_jobs(jobs: list[Job], options: RunOptions) -> list[Job]:
-    """Resolve destination choices before conversion, checking all collisions."""
-    planned = []
+def _needs_nx_grouping(jobs: list[Job]) -> bool:
+    nx_jobs = [job for job in jobs if job.compressed]
+    return len(nx_jobs) > 1 and any(not job.decrypted for job in nx_jobs)
+
+
+def _check_outputs(planned: list[Job], inputs: list[Job], *, pending_nx: bool = False) -> None:
     outputs = {}
-    grouped_jobs = _group_decrypted_games(jobs)
+    for job in planned:
+        output = job.output
+        portable_name = unicodedata.normalize("NFC", str(output)).casefold()
+        if portable_name in outputs and not (pending_nx and job.compressed and outputs[portable_name].compressed):
+            raise NxConvertError(f"Several inputs produce the same output: {output}")
+        outputs[portable_name] = job
+        if any(output == item.source or output in item.source.parents for item in inputs):
+            raise NxConvertError("An output would replace another input in the queue.")
+
+
+def resolve_jobs(jobs: list[Job], options: RunOptions) -> list[Job]:
+    """Resolve destinations, deferring NX collisions until the package roles are known."""
+    jobs = [
+        replace(job, compressed=job.decrypted or (options.compressed and job.kind == "game"))
+        for job in jobs
+    ]
+    pending_nx = _needs_nx_grouping(jobs)
+    grouped_jobs = jobs if pending_nx else _group_nx_games(jobs)
+    planned = []
     game_root = None
     if options.output:
         game_parents = [str(job.source.parent) for job in grouped_jobs if job.kind == "game"]
@@ -224,20 +247,12 @@ def resolve_jobs(jobs: list[Job], options: RunOptions) -> list[Job]:
                 destination = options.output / relative
             else:
                 destination = options.output / (job.source.stem if job.kind == "zip" else job.source.name)
-        resolved = replace(job, destination=destination.resolve(), compressed=job.decrypted or (options.compressed and job.kind == "game"))
-        output = resolved.output
-        portable_name = unicodedata.normalize("NFC", str(output)).casefold()
-        if portable_name in outputs:
-            raise NxConvertError(f"Several inputs produce the same output: {output}")
-        outputs[portable_name] = output
+        resolved = replace(job, destination=destination.resolve())
         if job.kind != "game":
             if resolved.output == job.source or resolved.output in job.source.parents or job.source in resolved.output.parents:
                 raise NxConvertError("The firmware output must be outside the input folder.")
         planned.append(resolved)
-    for output in outputs.values():
-        for job in jobs:
-            if output == job.source or output in job.source.parents:
-                raise NxConvertError("An output would replace another input in the queue.")
+    _check_outputs(planned, jobs, pending_nx=pending_nx)
     return planned
 
 
@@ -257,17 +272,90 @@ class _GuiFirmwareConverter(FirmwareConverter):
         self.unit(self.unit_index, source.name, True)
 
 
+def _prepare_nx_jobs(jobs: list[Job], keys: KeyStore, staging: ExitStack, cancel: Event,
+                     emit: Callable[[UiEvent], None], result: RunResult) -> tuple[list[Job], dict[Path, Path]]:
+    pending = [job for job in jobs if job.compressed and not job.decrypted]
+    prepared = {}
+    scanned = {}
+    for index, job in enumerate(pending):
+        check_cancel(cancel)
+        emit(UiEvent("prepare_nx", {"job": job, "number": index + 1, "count": len(pending)}))
+
+        def log(message: str) -> None:
+            match = PERCENT.search(message)
+            if match:
+                percent = min(float(match.group(1)), 99)
+                overall = 60 * (index + percent / 100) / len(pending)
+                emit(UiEvent("progress", {"overall": overall, "percent": percent}))
+            else:
+                emit(UiEvent("log", {"message": message}))
+
+        try:
+            job.destination.mkdir(parents=True, exist_ok=True)
+            directory = Path(staging.enter_context(
+                tempfile.TemporaryDirectory(prefix=".nxconvert-", dir=job.destination)
+            ))
+            converter = Converter(keys, progress=log, cancel=cancel, options=ConversionOptions())
+            decrypted = prepare_nx_source(
+                job.source, directory, converter, phase=lambda name: emit(UiEvent("phase", {"name": name}))
+            )
+            check_cancel(cancel)
+            scanned[job.source] = replace(job, native_content=scan_native_content(decrypted))
+            prepared[job.source] = decrypted
+        except ConversionCancelled:
+            raise
+        except Exception as exc:
+            result.failures.append((job.source, str(exc)))
+            log(f"Error: {job.source.name}: {exc}")
+
+    remaining = [scanned.get(job.source, job) for job in jobs
+                 if not job.compressed or job.decrypted or job.source in prepared]
+    return _group_nx_games(remaining), prepared
+
+
 def run_jobs(jobs: list[Job], options: RunOptions, cancel: Event,
-             emit: Callable[[UiEvent], None]) -> RunResult:
-    """Run a frozen plan. Only immutable event payloads cross into Tk's thread."""
+             emit: Callable[[UiEvent], None], *,
+             confirm_overwrite: Callable[[list[Path]], bool] | None = None) -> RunResult:
+    """Prepare and run the conversion plan off the UI thread."""
     result = RunResult()
     keys = None
     if any(not job.decrypted for job in jobs):
         if options.prod is None:
             raise NxConvertError("Decryption keys are required for these inputs.")
         keys = KeyStore.load(options.prod, options.title)
+
+    with ExitStack() as staging:
+        plan = jobs
+        prepared = {}
+        preparation = 0
+        try:
+            if _needs_nx_grouping(jobs):
+                plan, prepared = _prepare_nx_jobs(jobs, keys, staging, cancel, emit, result)
+                _check_outputs(plan, jobs)
+                preparation = 60
+            check_cancel(cancel)
+            emit(UiEvent("plan_resolved", {"jobs": tuple(plan)}))
+            if confirm_overwrite and not options.overwrite:
+                conflicts = [job.output for job in plan if job.output.exists()]
+                if conflicts:
+                    if not confirm_overwrite(conflicts):
+                        result.cancelled = True
+                        return result
+                    options = replace(options, overwrite=True)
+        except ConversionCancelled:
+            result.cancelled = True
+            return result
+        return _run_plan(plan, prepared, keys, options, cancel, emit, result, preparation)
+
+
+def _run_plan(jobs: list[Job], prepared: dict[Path, Path], keys: KeyStore | None, options: RunOptions,
+              cancel: Event, emit: Callable[[UiEvent], None], result: RunResult, preparation: int) -> RunResult:
     total_units = sum(job.count for job in jobs)
     completed_units = 0
+
+    def overall(units: float) -> float:
+        return preparation + (100 - preparation) * units / total_units
+
     for index, job in enumerate(jobs):
         if cancel.is_set():
             result.cancelled = True
@@ -277,8 +365,8 @@ def run_jobs(jobs: list[Job], options: RunOptions, cancel: Event,
 
         def update(percent: float) -> None:
             state["percent"] = max(state["percent"], min(percent, 100))
-            overall = (completed_units + state["unit"] - 1 + state["percent"] / 100) / total_units * 100
-            emit(UiEvent("progress", {"overall": min(overall, 99.9), "percent": state["percent"],
+            units = completed_units + state["unit"] - 1 + state["percent"] / 100
+            emit(UiEvent("progress", {"overall": min(overall(units), 99.9), "percent": state["percent"],
                                       "unit": state["unit"], "count": job.count, "name": state["name"]}))
 
         def log(message: str) -> None:
@@ -296,13 +384,14 @@ def run_jobs(jobs: list[Job], options: RunOptions, cancel: Event,
 
         try:
             check_cancel(cancel)
-            if job.decrypted:
+            if job.decrypted or job.source in prepared:
                 emit(UiEvent("phase", {"name": "Compressing to NX"}))
-                if not any(role == "base" for role, _ in job.native_content) and job.native_content:
-                    raise NxConvertError("This update or DLC requires a base game. Add its DNSP or DXCI to the queue.")
+                if job.native_content and not any(role == "base" for role, _ in job.native_content):
+                    raise NxConvertError("This update or DLC requires a base game. Add the matching base game to the queue.")
                 if job.companions:
                     log("Packing with: " + ", ".join(path.name for path in job.companions))
-                output = pack_decrypted_game((job.source, *job.companions), job.output, overwrite=options.overwrite,
+                sources = tuple(prepared.get(path, path) for path in (job.source, *job.companions))
+                output = pack_decrypted_game(sources, job.output, overwrite=options.overwrite,
                                              cancel=cancel, log=log, progress=update)
             elif job.kind == "game":
                 unit(1, job.source.name, False)
@@ -343,7 +432,7 @@ def run_jobs(jobs: list[Job], options: RunOptions, cancel: Event,
                     output = converter.convert(job.source, job.destination)
             result.outputs.append(output)
             completed_units += job.count
-            emit(UiEvent("job_done", {"index": index, "output": output, "overall": completed_units / total_units * 100}))
+            emit(UiEvent("job_done", {"index": index, "output": output, "overall": overall(completed_units)}))
         except ConversionCancelled:
             result.cancelled = True
             emit(UiEvent("job_cancelled", {"index": index}))
@@ -351,5 +440,5 @@ def run_jobs(jobs: list[Job], options: RunOptions, cancel: Event,
         except Exception as exc:
             result.failures.append((job.source, str(exc)))
             completed_units += job.count
-            emit(UiEvent("job_error", {"index": index, "message": str(exc), "overall": completed_units / total_units * 100}))
+            emit(UiEvent("job_error", {"index": index, "message": str(exc), "overall": overall(completed_units)}))
     return result

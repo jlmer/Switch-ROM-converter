@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from base64 import b64encode
 from collections import deque
-from dataclasses import replace
 from io import BytesIO
 import json
 import os
@@ -394,9 +393,9 @@ class SwitchRomConverterApp:
             else:
                 button.configure(bg=fill, fg=ink, disabledforeground=ink if selected else MUTED)
         if compressed or has_decrypted:
-            hint = "For one NX archive, drop the decrypted base game, updates and DLC together before converting."
+            hint = "For one NX archive, drop the base game, updates and DLC together."
             if has_decrypted and not effective_nx:
-                hint = "DNSP and DXCI use NX. " + hint
+                hint = "DNSP and DXCI use NX with other decrypted files. " + hint
             self.format_hint.configure(text=hint)
             self.format_hint.pack(fill="x", padx=10, pady=(0, 7))
         else:
@@ -600,12 +599,6 @@ class SwitchRomConverterApp:
         except (NxConvertError, OSError, ValueError) as exc:
             self.notice.set(str(exc))
             return
-        conflicts = [job.output for job in plan if job.output.exists()]
-        if conflicts:
-            listing = "\n".join(str(path) for path in conflicts[:5])
-            if not messagebox.askyesno("Existing output", f"Replace {len(conflicts)} existing output(s)?\n\n{listing}", parent=self.root):
-                return
-            options = replace(options, overwrite=True)
         if options.in_place and not messagebox.askyesno("Replace input files",
                 "Source files will be modified and renamed.\nAn error or cancellation can leave a partially converted source.\n\nContinue?", parent=self.root):
             return
@@ -622,9 +615,20 @@ class SwitchRomConverterApp:
         self.item_name.set("")
         self.current_text.set("Preparing…")
         self._show_progress()
+
+        def confirm_overwrite(paths):
+            answer = queue.Queue(maxsize=1)
+            self.events.put(UiEvent("confirm_overwrite", {"paths": paths, "answer": answer}))
+            while not self.cancel.is_set():
+                try:
+                    return answer.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+            return False
+
         def convert():
             try:
-                result = run_jobs(plan, options, self.cancel, self.events.put)
+                result = run_jobs(plan, options, self.cancel, self.events.put, confirm_overwrite=confirm_overwrite)
                 self.events.put(UiEvent("finished", {"result": result}))
             except Exception as exc:
                 self.events.put(UiEvent("fatal", {"message": str(exc)}))
@@ -706,6 +710,22 @@ class SwitchRomConverterApp:
             else:
                 self.notice.set(data["message"])
             self._show_drop()
+        elif event.kind == "prepare_nx":
+            job = data["job"]
+            self.job_name.set(job.source.stem)
+            self.meta_text.set(f"{job.label}  ·  {format_size(job.size)}")
+            self.phase.set(f"Preparing NX input {data['number']} / {data['count']}")
+            self.current.set(0)
+            self.current_text.set("Preparing…")
+        elif event.kind == "plan_resolved":
+            self.active_plan = data["jobs"]
+        elif event.kind == "confirm_overwrite":
+            paths = data["paths"]
+            listing = "\n".join(str(path) for path in paths[:5])
+            replace_outputs = not self.cancel.is_set() and messagebox.askyesno(
+                "Existing output", f"Replace {len(paths)} existing output(s)?\n\n{listing}", parent=self.root
+            )
+            data["answer"].put_nowait(replace_outputs)
         elif event.kind == "job_start":
             self.current.set(0)
             self.active_job = data["job"]

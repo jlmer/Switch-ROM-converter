@@ -128,15 +128,20 @@ def convert_game(source: Path, destination: Path, converter: Converter, *, compr
     destination.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(prefix=".nxconvert-", dir=destination) as temporary:
-        staging = Path(temporary)
-        phase("Decrypting and validating")
-        decrypted = converter.convert(source, staging)
-        if decrypted.suffix == ".dnsz":
-            phase("Expanding compressed input")
-            expanded = staging / decrypted.with_suffix(".dnsp").name
-            expand_dnsz(decrypted, expanded, converter.cancel)
-            decrypted.unlink()
-            decrypted = expanded
+        decrypted = prepare_nx_source(source, Path(temporary), converter, phase=phase)
         phase("Compressing to NX")
         return pack_decrypted_game((decrypted,), output, overwrite=converter.options.overwrite,
                                    cancel=converter.cancel, log=converter.progress, progress=progress)
+
+
+def prepare_nx_source(source: Path, staging: Path, converter: Converter, *,
+                      phase: Callable[[str], None]) -> Path:
+    phase("Decrypting and validating")
+    decrypted = converter.convert(source, staging)
+    if decrypted.suffix != ".dnsz":
+        return decrypted
+    phase("Expanding compressed input")
+    expanded = decrypted.with_suffix(".dnsp")
+    expand_dnsz(decrypted, expanded, converter.cancel)
+    decrypted.unlink()
+    return expanded

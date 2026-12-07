@@ -6,9 +6,11 @@ import subprocess
 from time import monotonic, sleep
 from types import SimpleNamespace
 
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 import zstandard
 
-from .formats import parse_nca_header, parse_pfs0
+from .crypto import nintendo_tweak
+from .formats import NCA_HEADER_SIZE, parse_nca_header, parse_pfs0
 from .ncz_dnsz import NCZ_PREFIX_SIZE, NCZ_SECTION
 from .gui import NX_FORMAT, RAW_FORMAT, SwitchRomConverterApp, _new_root
 from .gui_workflow import UiEvent, collect_jobs
@@ -44,13 +46,26 @@ def _make_nsz(source: Path, destination: Path) -> None:
     destination.write_bytes(struct.pack("<4sIII", b"PFS0", len(entries), len(strings), 0) + table + strings + payload)
 
 
+def _encrypt_nsp_headers(source: Path, destination: Path, header_key: bytes) -> None:
+    data = bytearray(source.read_bytes())
+    for entry in parse_pfs0(data).entries:
+        start = entry.absolute_offset
+        data[start + 0x200:start + 0x204] = b"NCA3"
+        for sector in range(NCA_HEADER_SIZE // 0x200):
+            offset = start + sector * 0x200
+            cipher = Cipher(algorithms.AES(header_key), modes.XTS(nintendo_tweak(sector))).encryptor()
+            data[offset:offset + 0x200] = cipher.update(bytes(data[offset:offset + 0x200])) + cipher.finalize()
+    destination.write_bytes(data)
+
+
 def run(fixtures: Path) -> None:
     fixtures = fixtures.resolve()
     key_dir = fixtures / "synthetic-keys"
     key_dir.mkdir(exist_ok=True)
     prod = key_dir / "prod.keys"
     title = key_dir / "title.keys"
-    prod.write_text("header_key = " + "01" * 32 + "\n", encoding="ascii")
+    header_key = bytes(range(32))
+    prod.write_text(f"header_key = {header_key.hex()}\n", encoding="ascii")
     title.write_text("02" * 16 + " = " + "03" * 16 + "\n", encoding="ascii")
     sources = [fixtures / "Synthetic Game.nsp", fixtures / "Synthetic Card.xci", fixtures / "Synthetic Compressed.nsz"]
     _make_nsz(sources[0], sources[2])
@@ -214,11 +229,51 @@ def run(fixtures: Path) -> None:
         app._start()
         wait_for_worker()
         verify_results([grouped_output])
-        content = subprocess.run([str(native_writer()), "contents", str(grouped_output)], capture_output=True,
-                                 text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        snapshots = [line for line in content.stdout.splitlines() if line.startswith("@SNAPSHOT\t")]
-        if {line.split("\t")[2] for line in snapshots} != {"base", "update", "dlc"}:
-            raise RuntimeError("The archive must contain the base, update and DLC snapshots.")
+        def verify_group_content(output, roles):
+            content = subprocess.run([str(native_writer()), "contents", str(output)], capture_output=True,
+                                     text=True, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            snapshots = [line for line in content.stdout.splitlines() if line.startswith("@SNAPSHOT\t")]
+            if {line.split("\t")[2] for line in snapshots} != roles:
+                raise RuntimeError(f"Unexpected snapshots in {output.name}: {snapshots}")
+
+        verify_group_content(grouped_output, {"base", "update", "dlc"})
+
+        app._on_drop(keys_event)
+        root.update()
+        app.format_buttons[NX_FORMAT].invoke()
+        directory = fixtures / "combined"
+        directory.mkdir(exist_ok=True)
+        for base in sources[:2]:
+            base_input = directory / base.name
+            update_input = directory / update.with_suffix(".nsp").name
+            dlc_input = directory / dlc.name
+            if base.suffix == ".xci":
+                update_input = base_input.with_suffix(".nsp")
+                shutil.copyfile(base, base_input)
+            else:
+                _encrypt_nsp_headers(base, base_input, header_key)
+            _encrypt_nsp_headers(update, update_input, header_key)
+            shutil.copyfile(dlc, dlc_input)
+            output = base_input.with_suffix(".nx")
+            output.unlink(missing_ok=True)
+            update_output = update_input.with_suffix(".nx")
+            if update_output != output:
+                update_output.write_bytes(b"existing output")
+            dlc_output = dlc_input.with_suffix(".nx")
+            dlc_output.unlink(missing_ok=True)
+
+            inputs = (update_input, dlc_input, base_input)
+            app._on_drop(SimpleNamespace(data=" ".join("{" + str(path) + "}" for path in inputs)))
+            wait_for_worker()
+            app.start_button.invoke()
+            wait_for_worker()
+            verify_results([output])
+            verify_group_content(output, {"base", "update", "dlc"})
+            if update_output != output and update_output.read_bytes() != b"existing output":
+                raise RuntimeError("The grouped update must leave its existing separate NX archive untouched.")
+            if dlc_output.exists():
+                raise RuntimeError("The grouped DLC must not produce a separate NX archive.")
+
         (fixtures / "passed").touch()
     finally:
         root.destroy()
