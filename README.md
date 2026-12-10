@@ -18,6 +18,10 @@ Convert your Switch game dumps to `.dnsp`, `.dxci`, or compressed `.nx` archives
 - **macOS (Apple Silicon).** Open the `.dmg` and drag the app into Applications.
 - **Windows (x64).** Extract the ZIP and open the executable.
 
+## Android
+
+The [Android ARM64 APK](https://github.com/jlmer/Switch-ROM-converter/releases/latest) runs on Android 8 and later. Select game dumps or firmware in the system file picker and choose the output format. Games can be grouped into NX archives, and firmware is converted to DNCA. See the [Android build instructions](android/README.md).
+
 ## Quick start
 
 1. Place `prod.keys` and `title.keys` in the application folder, next to the executable, `.AppImage`, or installed `.app`.

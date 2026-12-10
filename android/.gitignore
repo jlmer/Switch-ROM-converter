@@ -1,0 +1,8 @@
+.gradle/
+local.properties
+**/build/
+dist/
+app/src/main/python/nxconvert/
+app/src/main/jniLibs/
+app/src/androidTest/assets/fixtures/
+app/src/main/assets/licenses/
