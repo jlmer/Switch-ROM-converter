@@ -162,13 +162,9 @@ def main() -> None:
         else:
             smoke_test([str(appimage), "--appimage-extract-and-run"], fixtures)
 
-    if macos:
-        subprocess.run(["ditto", "-c", "-k", "--norsrc", "--noextattr", "--keepParent",
-                        str(distribution), str(archive.with_suffix(".zip"))],
-                       check=True)
-    elif windows:
+    if windows:
         shutil.make_archive(str(archive), "zip", DIST, distribution.name)
-    else:
+    elif not macos:
         def omit_owner(info: tarfile.TarInfo) -> tarfile.TarInfo:
             info.uid = info.gid = 0
             info.uname = info.gname = ""

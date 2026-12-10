@@ -12,15 +12,18 @@ Convert your Switch game dumps to `.dnsp`, `.dxci`, or compressed `.nx` archives
   <img src="docs/converter.png" alt="NX ROM Converter app showing the drop area and format options" width="460">
 </p>
 
-## Desktop builds
+## Downloads
 
-- **Linux (x64 and ARM64).** Make the `.AppImage` executable, then open it. If FUSE is unavailable, run it with `--appimage-extract-and-run`.
-- **macOS (Apple Silicon).** Open the `.dmg` and drag the app into Applications.
-- **Windows (x64).** Extract the ZIP and open the executable.
+- **Linux.** Download the [x64 AppImage](https://github.com/jlmer/Switch-ROM-converter/releases/latest/download/switch-rom-converter-linux-x64.AppImage) or the [ARM64 AppImage](https://github.com/jlmer/Switch-ROM-converter/releases/latest/download/switch-rom-converter-linux-arm64.AppImage). Make it executable, then open it. If FUSE is unavailable, run it with `--appimage-extract-and-run`.
+- **macOS (Apple Silicon).** [Download the DMG](https://github.com/jlmer/Switch-ROM-converter/releases/latest/download/switch-rom-converter-macos-arm64.dmg), open it, and drag the app into Applications.
+- **Windows (x64).** [Download the ZIP](https://github.com/jlmer/Switch-ROM-converter/releases/latest/download/switch-rom-converter-windows-x64.zip), extract it, and open the executable.
+- **Android (ARM64).** [Download the APK](https://github.com/jlmer/Switch-ROM-converter/releases/latest/download/switch-rom-converter-android-arm64.apk). Requires Android 8 or later.
+
+If you cannot run the Linux AppImage, download and extract the [x64 tar.gz](https://github.com/jlmer/Switch-ROM-converter/releases/latest/download/switch-rom-converter-linux-x64.tar.gz) or [ARM64 tar.gz](https://github.com/jlmer/Switch-ROM-converter/releases/latest/download/switch-rom-converter-linux-arm64.tar.gz). See the [latest release](https://github.com/jlmer/Switch-ROM-converter/releases/latest) for release notes.
 
 ## Android
 
-The [Android ARM64 APK](https://github.com/jlmer/Switch-ROM-converter/releases/latest) runs on Android 8 and later. Select game dumps or firmware in the system file picker and choose the output format. Games can be grouped into NX archives, and firmware is converted to DNCA. See the [Android build instructions](android/README.md).
+Select game dumps or firmware in the system file picker and choose the output format. Games can be grouped into NX archives, and firmware is converted to DNCA. See the [Android build instructions](android/README.md).
 
 ## Quick start
 
